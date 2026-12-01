@@ -44,6 +44,13 @@ async function addPlayer(name) {
   log(name, 'joined as', await page.evaluate(() => window.__holdem.mode));
   return p;
 }
+
+async function disableAI(page) {
+  await page.click('#btnSettings');
+  await page.uncheck('input[name=aiOn]');
+  await page.click('#setForm button[type=submit]');
+  await page.waitForFunction(() => !window.__holdem.view.settings.aiOn && !window.__holdem.view.players.some(p => p.bot && p.seat != null), null, { timeout: 60000 });
+}
 const views = () => Promise.all(players.filter(p => !p.closed).map(p => p.page.evaluate(() => JSON.parse(JSON.stringify(window.__holdem.view)))));
 async function hostPage() {
   for (const p of players) if (!p.closed && await p.page.evaluate(() => window.__holdem.mode) === 'host') return p;
@@ -138,7 +145,9 @@ async function playHands(n, total, strategy, label) {
 }
 
 try {
-  await addPlayer('민수');
+  const first = await addPlayer('민수');
+  // 이 테스트는 사람 3명끼리 (AI 끔)
+  await disableAI(first.page);
   await addPlayer('지영');
   await addPlayer('철수');
   const total = 3000;

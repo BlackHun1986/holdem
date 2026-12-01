@@ -21,6 +21,13 @@ const url = `${base}?t=full${Date.now().toString(36)}`;
 const SHOTS = path.join(ROOT, 'shots');
 const names = ['민수', '지영', '철수', '영희', '동현', '수진', '태호'];
 const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+
+async function disableAI(page) {
+  await page.click('#btnSettings');
+  await page.uncheck('input[name=aiOn]');
+  await page.click('#setForm button[type=submit]');
+  await page.waitForFunction(() => !window.__holdem.view.settings.aiOn && !window.__holdem.view.players.some(p => p.bot && p.seat != null), null, { timeout: 60000 });
+}
 const pages = [];
 try {
   for (const n of names) {
@@ -30,6 +37,7 @@ try {
     await page.goto(url); await page.fill('#nick', n); await page.click('#enterBtn');
     await page.waitForFunction(() => window.__holdem?.view && ['host', 'client'].includes(window.__holdem.mode), null, { timeout: 30000 });
     pages.push(page);
+    if (pages.length === 1) await disableAI(page);
   }
   const last = await pages[6].evaluate(() => window.__holdem.view);
   assert.equal(last.players.filter(p => p.seat != null).length, 6, '6명 착석');

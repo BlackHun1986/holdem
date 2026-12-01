@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bestHand, compareScore, newDeck } from '../js/eval.js';
-import { buildPots, refundUncalled, distribute, Table } from '../js/engine.js';
+import { buildPots, refundUncalled, distribute, Table as BaseTable } from '../js/engine.js';
+import { decide, equity, BOT_STYLES } from '../js/ai.js';
+// 기존 규칙 테스트는 AI 없이
+class Table extends BaseTable { constructor(s) { super(s); if (!s) this.settings.aiOn = false; } }
 
 const H = s => bestHand(s.split(' '));
 const cmp = (a, b) => Math.sign(compareScore(H(a).score, H(b).score));
@@ -233,4 +236,118 @@ test('리바이', () => {
   t.get(ids[2]).stack = 0;
   assert.equal(t.rebuy(ids[2]), true);
   assert.equal(t.get(ids[2]).stack, 1000);
+});
+
+// ---- AI ----
+const AITable = BaseTable;
+test('혼자 들어오면 AI가 자리를 채움 (기본 3명)', () => {
+  const t = new AITable();
+  t.join('human1', '나');
+  assert.equal(t.bots().length, 3);
+  assert.ok(t.bots().every(b => b.seat != null && b.connected));
+  assert.ok(t.canStart());
+  assert.ok(t.startHand());
+  assert.equal(t.hand.inHand.length, 4);
+});
+
+test('사람만 있는 AI 없는 테이블은 시작 안 함 / AI만으로는 시작 안 함', () => {
+  const t = new AITable();
+  const me = t.join('human1', '나');
+  t.disconnect(me.id);
+  assert.equal(t.canStart(), false);
+});
+
+test('AI 수 설정 0~5, 끄기', () => {
+  const t = new AITable();
+  t.join('h', '나');
+  t.updateSettings({ aiCount: 5 }); assert.equal(t.bots().length, 5);
+  t.updateSettings({ aiCount: 9 }); assert.equal(t.bots().length, 5);
+  t.updateSettings({ aiOn: false }); assert.equal(t.bots().length, 0);
+  t.updateSettings({ aiOn: true, aiCount: 1 }); assert.equal(t.bots().length, 1);
+});
+
+test('사람이 와서 자리가 없으면 판이 끝난 뒤 AI가 비켜줌', () => {
+  const t = new AITable();
+  t.updateSettings({ aiCount: 5 });
+  t.join('h1', '나');
+  assert.equal(t.players.filter(p => p.seat != null).length, 6);
+  t.startHand();
+  const newbie = t.join('h2', '친구');
+  assert.equal(newbie.seat, null); // 판 진행 중 → 대기
+  assert.equal(t.bots().length, 5);
+  // 판 끝내기
+  let g = 0; while (t.inProgress() && g++ < 200) t.autoAct(t.hand.toAct);
+  t.startHand();
+  assert.notEqual(t.get(newbie.id).seat, null);
+  assert.equal(t.bots().length, 4);
+  assert.ok(t.hand.inHand.includes(newbie.id));
+});
+
+test('AI는 판 사이에 비어 있으면 바로 비켜줌', () => {
+  const t = new AITable();
+  t.updateSettings({ aiCount: 5 });
+  t.join('h1', '나');
+  const p2 = t.join('h2', '친구');
+  assert.notEqual(p2.seat, null);
+  assert.equal(t.bots().length, 4);
+});
+
+test('AI 정보 제한: botContext에는 남의 카드가 없음', () => {
+  const t = new AITable();
+  const me = t.join('h1', '나');
+  t.startHand();
+  let guard = 0;
+  while (t.inProgress() && guard++ < 100) {
+    const id = t.hand.toAct;
+    const ctx = t.botContext(id);
+    if (ctx) {
+      const json = JSON.stringify(ctx);
+      for (const [pid, cards] of Object.entries(t.hand.hole)) if (pid !== id) for (const c of cards) if (!ctx.board.includes(c)) assert.ok(!json.includes(c), '남의 카드 노출');
+      const d = decide(ctx, BOT_STYLES.find(s => s.key === ctx.style));
+      assert.ok(t.act(id, d.action, d.amount).ok, 'AI 액션은 항상 유효 ' + JSON.stringify(d));
+    } else t.autoAct(id);
+  }
+  assert.equal(t.botContext(me.id), null);
+});
+
+test('AI 승률 계산 상식', () => {
+  assert.ok(equity(['As', 'Ad'], [], 1, 400) > 0.75);
+  assert.ok(equity(['7c', '2d'], [], 1, 400) < 0.42);
+  assert.ok(equity(['As', 'Ks'], ['Qs', 'Js', 'Ts'], 3, 100) > 0.99);
+});
+
+test('AI끼리+사람 수백 판: 칩 보존, 항상 유효한 액션, 호스트 이전 후 AI 유지', () => {
+  let seed = 11; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const t = new AITable(); t.rand = rnd;
+  t.updateSettings({ aiCount: 4 });
+  const me = t.join('h1', '나');
+  let botRebuys = 0;
+  const total = () => t.players.reduce((s, p) => s + p.stack, 0) + (t.inProgress() ? t.potTotal() : 0) + Object.values(t.bank).reduce((a, b) => a + b.stack, 0);
+  let base = total();
+  const styles = new Set();
+  for (let hand = 0; hand < 60; hand++) {
+    const before = total();
+    const started = t.startHand();
+    const rb = total() - before; // AI 자동 리바이만 칩을 늘림
+    assert.equal(rb % 1000, 0); botRebuys += rb / 1000; base += rb;
+    if (!started) { if (t.get(me.id).stack === 0) { t.rebuy(me.id); base += 1000; } continue; }
+    let g = 0;
+    while (t.inProgress() && g++ < 300) {
+      const id = t.hand.toAct;
+      const ctx = t.botContext(id);
+      if (ctx) { styles.add(ctx.style); const d = decide(ctx, BOT_STYLES.find(s => s.key === ctx.style), rnd); assert.ok(t.act(id, d.action, d.amount).ok); }
+      else t.act(id, 'call');
+    }
+    assert.equal(total(), base);
+  }
+  assert.equal(styles.size, 4);
+  assert.ok(botRebuys >= 0);
+  // 이전
+  const t2 = new AITable(JSON.parse(JSON.stringify(t.snapshot())));
+  assert.equal(t2.bots().length, 4);
+  assert.ok(t2.bots().every(b => b.connected));
+  const me2 = t2.join('h1', '나');
+  assert.equal(me2.id, me.id);
+  if (me2.stack === 0) t2.rebuy(me2.id);
+  assert.ok(t2.startHand());
 });

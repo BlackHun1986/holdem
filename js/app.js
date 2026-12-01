@@ -1,8 +1,9 @@
 // 친구 홀덤 — 화면 + P2P 네트워크 (PeerJS)
-import { Table, MAX_SEATS, cardText } from './engine.js';
+import { Table, MAX_SEATS, cardText } from './engine.js?v=2';
 import { bestHand } from './eval.js';
+import { decide, BOT_STYLES } from './ai.js?v=2';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const params = new URLSearchParams(location.search);
 const TABLE_KEY = ((params.get('t') || 'main').replace(/[^a-z0-9-]/gi, '').slice(0, 24)) || 'main';
 const HOST_ID = 'blackhun-holdem-' + TABLE_KEY; // 하나뿐인 테이블의 고정 딜러 ID
@@ -41,7 +42,8 @@ let lastHostMsg = 0, lostHandling = false, retryTimer = null, attempt = 0;
 const conns = new Map(); // 딜러: connectionId -> {conn, pid, seen}
 let raiseOpen = false, raiseTo = 0;
 let turnInfo = { key: '', start: 0 };
-let readyAt = 0;
+let readyAt = 0, botKey = '';
+const BOT_DELAY = params.get('fastai') ? [150, 200] : [800, 1400];
 let myHash = null;
 let lastBroadcastVer = -1, lastPing = 0;
 let turnLeft = null, turnTotal = null, turnRecvAt = 0;
@@ -255,6 +257,27 @@ function hostTick() {
   for (const p of [...table.players]) {
     if (!p.connected && p.discAt && now - p.discAt > REMOVE_AFTER) table.removePlayer(p.id);
   }
+  // AI 차례: 잠깐 생각하는 척한 뒤 행동
+  const h = table.hand;
+  const bot = h && h.toAct && table.get(h.toAct);
+  if (bot && bot.bot) {
+    const key = `${h.no}|${h.street}|${h.toAct}|${h.currentBet}`;
+    if (botKey !== key) {
+      botKey = key;
+      const id = h.toAct;
+      const delay = BOT_DELAY[0] + Math.random() * BOT_DELAY[1];
+      setTimeout(() => {
+        if (botKey !== key || mode !== 'host' || !table) return;
+        const ctx = table.botContext(id);
+        if (!ctx) return;
+        let d;
+        try { d = decide(ctx, BOT_STYLES.find(s => s.key === ctx.style)); } catch (e) { console.warn(e); }
+        const r = d ? table.act(id, d.action, d.amount) : { ok: false };
+        if (!r.ok) table.autoAct(id);
+        broadcast();
+      }, delay);
+    }
+  } else botKey = '';
   // 차례 시간 초과
   const ts = turnState();
   if (ts && ts.left <= 0) table.autoAct(table.hand.toAct);
@@ -348,9 +371,11 @@ function render() {
     if (h && h.toAct === p.id) cls.push('turn');
     if (p.folded) cls.push('folded');
     if (!p.connected) cls.push('away');
+    if (p.bot) cls.push('bot');
     if (done && winners.has(p.id)) cls.push('winner');
     if (slot.x < 30) cls.push('left'); else if (slot.x > 70) cls.push('right');
     const tags = [];
+    if (p.bot) tags.push('<b class="tag ai">AI</b>');
     if (h && h.dealerId === p.id) tags.push('<b class="tag d">D</b>');
     if (h && h.sbId === p.id && !done) tags.push('<b class="tag">SB</b>');
     if (h && h.bbId === p.id && !done) tags.push('<b class="tag">BB</b>');
@@ -360,7 +385,7 @@ function render() {
     const status = !p.connected ? '연결 끊김' : done && p.won ? `+${fmt(p.won)}` : shown[p.id] ? shown[p.id].name : (p.last || (p.inHand ? '' : (p.stack > 0 ? '다음 판부터' : '칩 없음')));
     html += `<div class="${cls.join(' ')}" style="left:${slot.x}%;top:${slot.y}%" data-pid="${p.id}">
       ${cards}
-      <div class="plate"><div class="avatar">${esc(p.name[0] || '?')}</div>
+      <div class="plate"><div class="avatar ${p.bot ? 'bot' : ''}">${p.bot ? '🤖' : esc(p.name[0] || '?')}</div>
         <div class="pinfo"><div class="pname">${esc(p.name)}</div><div class="pstack">${p.allIn && !done ? '올인' : fmt(p.stack)}</div></div>
         <div class="tags">${tags.join('')}</div></div>
       <div class="pstatus">${esc(status)}</div>
@@ -407,7 +432,7 @@ function render() {
   if (!h || (done && activeCount < 2)) {
     wb.classList.remove('hidden');
     wb.innerHTML = activeCount < 2
-      ? `<div class="wtitle">친구를 기다리는 중…</div><div class="wsub">링크를 보내면 바로 들어올 수 있어요</div><button class="btn primary" data-act="invite">초대 링크 보내기</button>`
+      ? `<div class="wtitle">친구를 기다리는 중…</div><div class="wsub">링크를 보내면 바로 들어올 수 있어요</div><div class="row"><button class="btn primary" data-act="invite">초대 링크 보내기</button>${mode === 'host' && (!v.settings.aiOn || !v.settings.aiCount) ? '<button class="btn" data-act="aiPlay">🤖 AI와 하기</button>' : ''}</div>`
       : `<div class="wtitle">곧 시작해요</div>`;
   } else wb.classList.add('hidden');
 
@@ -422,7 +447,8 @@ function renderMe(v, me, h) {
   if (!me || me.seat == null) {
     info.innerHTML = `<div class="me-name">${esc(me ? me.name : myName)}</div><div class="me-hint">관전 중 · 대기 ${v.waitingPos || '-'}번째</div>`;
     $('#myCards').innerHTML = '';
-    $('#actions').innerHTML = `<div class="idle">자리가 꽉 찼어요 (${MAX_SEATS}명)<br>자리가 나면 자동으로 앉아요</div>`;
+    const botsSeated = v.players.some(p => p.bot && p.seat != null);
+    $('#actions').innerHTML = `<div class="idle">자리가 꽉 찼어요 (${MAX_SEATS}명)<br>${botsSeated ? '이번 판이 끝나면 AI가 자리를 비켜줘요' : '자리가 나면 자동으로 앉아요'}</div>`;
     $('#me').classList.remove('myturn', 'winner', 'raising'); return;
   }
   const tags = [];
@@ -544,6 +570,8 @@ function openSettings() {
       <label>빅 블라인드 <input name="bb" type="number" inputmode="numeric" value="${s.bb}"></label>
       <label>차례 시간(초, 0=끔) <input name="timer" type="number" inputmode="numeric" value="${s.timer}"></label>
       <label class="chk"><input name="allowRebuy" type="checkbox" ${s.allowRebuy ? 'checked' : ''}> 리바이 허용</label>
+      <label class="chk"><input name="aiOn" type="checkbox" ${s.aiOn ? 'checked' : ''}> 🤖 AI 플레이어 (사람 자리가 모자라면 비켜줘요)</label>
+      <label>AI 수 (0~${MAX_SEATS - 1}) <input name="aiCount" type="number" inputmode="numeric" min="0" max="${MAX_SEATS - 1}" value="${s.aiCount}"></label>
       <button class="btn primary" type="submit">저장</button>
     </form>
     <button class="btn danger" data-act="resetChips">모든 칩 초기화</button>
@@ -551,7 +579,7 @@ function openSettings() {
   $('#setForm').addEventListener('submit', e => {
     e.preventDefault();
     const f = new FormData(e.target);
-    send({ t: 'settings', settings: { startChips: f.get('startChips'), sb: f.get('sb'), bb: f.get('bb'), timer: f.get('timer'), allowRebuy: f.get('allowRebuy') === 'on' } });
+    send({ t: 'settings', settings: { startChips: f.get('startChips'), sb: f.get('sb'), bb: f.get('bb'), timer: f.get('timer'), allowRebuy: f.get('allowRebuy') === 'on', aiOn: f.get('aiOn') === 'on', aiCount: f.get('aiCount') } });
     closeSheet(); toast('설정을 저장했어요');
   });
 }
@@ -574,6 +602,7 @@ document.addEventListener('click', e => {
     case 'raiseGo': raiseOpen = false; send({ t: 'act', action: 'raise', amount: raiseTo }); break;
     case 'rebuy': send({ t: 'rebuy' }); break;
     case 'invite': openInvite(); break;
+    case 'aiPlay': send({ t: 'settings', settings: { aiOn: true, aiCount: view.settings.aiCount || 3 } }); break;
     case 'share': doShare(); break;
     case 'copy': doCopy(); break;
     case 'resetChips': if (confirm('모든 사람의 칩을 시작 칩으로 되돌릴까요?')) { send({ t: 'resetChips' }); closeSheet(); } break;

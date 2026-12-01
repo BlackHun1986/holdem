@@ -2,7 +2,8 @@
 import { newDeck, shuffle, bestHand, compareScore } from './eval.js';
 
 export const MAX_SEATS = 6;
-export const DEFAULT_SETTINGS = { startChips: 1000, sb: 10, bb: 20, timer: 30, allowRebuy: true };
+export const DEFAULT_SETTINGS = { startChips: 1000, sb: 10, bb: 20, timer: 30, allowRebuy: true, aiOn: true, aiCount: 3 };
+import { BOT_STYLES } from './ai.js?v=2';
 
 const SUIT_SYM = { s: '♠', h: '♥', d: '♦', c: '♣' };
 export function cardText(c) { return (c[0] === 'T' ? '10' : c[0]) + SUIT_SYM[c[1]]; }
@@ -91,7 +92,7 @@ export class Table {
       settings: { ...this.settings }, handNo: this.handNo, dealerSeat: this.dealerSeat, seq: this.seq,
       bank: JSON.parse(JSON.stringify(this.bank)), ver: this.ver,
       players: this.players.map(p => ({
-        id: p.id, name: p.name, tokenHash: p.tokenHash, seat: p.seat, waiting: p.waiting,
+        id: p.id, name: p.name, tokenHash: p.tokenHash, seat: p.seat, waiting: p.waiting, bot: p.bot || null,
         // 진행 중인 판은 무효 처리 → 이번 판에 넣은 칩을 돌려준 금액으로 저장
         stack: p.stack + (live && h.committed[p.id] ? h.committed[p.id] : 0),
       })),
@@ -101,7 +102,7 @@ export class Table {
     this.settings = { ...DEFAULT_SETTINGS, ...s.settings };
     this.handNo = s.handNo || 0; this.dealerSeat = s.dealerSeat ?? -1; this.seq = s.seq || 0;
     this.bank = s.bank || {}; this.ver = s.ver || 0;
-    this.players = (s.players || []).map(p => ({ ...p, connected: false, leaving: false, discAt: Date.now() }));
+    this.players = (s.players || []).map(p => ({ ...p, connected: !!p.bot, leaving: false, discAt: p.bot ? null : Date.now() }));
     this.hand = null;
   }
 
@@ -125,6 +126,7 @@ export class Table {
       this.addLog(`${name} 입장`);
     }
     this.fillSeats();
+    if (!this.inProgress()) this.syncBots();
     this.bump();
     return p;
   }
@@ -143,16 +145,16 @@ export class Table {
       this.forceFold(id);
       return; // 판이 끝난 뒤 정리
     }
-    if (p.stack > 0) this.bank[p.tokenHash] = { name: p.name, stack: p.stack };
+    if (p.stack > 0 && !p.bot) this.bank[p.tokenHash] = { name: p.name, stack: p.stack };
     this.players = this.players.filter(x => x !== p);
-    this.addLog(`${p.name} 퇴장`);
+    this.addLog(p.bot ? `🤖 ${p.name} 자리를 비켜줌` : `${p.name} 퇴장`);
     this.fillSeats();
     this.bump();
   }
   fillSeats() {
     const taken = new Set(this.players.filter(p => p.seat != null).map(p => p.seat));
     for (const p of this.players) {
-      if (p.seat == null && p.connected) {
+      if (p.seat == null && p.connected && !p.bot) {
         let s = 0; while (s < MAX_SEATS && taken.has(s)) s++;
         if (s >= MAX_SEATS) break;
         p.seat = s; p.waiting = false; taken.add(s);
@@ -181,13 +183,17 @@ export class Table {
       bb, sb: n(s.sb ?? cur.sb, cur.sb, 1, bb),
       timer: n(s.timer ?? cur.timer, cur.timer, 0, 300),
       allowRebuy: s.allowRebuy ?? cur.allowRebuy,
+      aiOn: s.aiOn ?? cur.aiOn,
+      aiCount: n(s.aiCount ?? cur.aiCount, cur.aiCount, 0, MAX_SEATS - 1),
     };
+    if (!this.inProgress()) this.syncBots();
     this.addLog(`설정 변경: 블라인드 ${this.settings.sb}/${this.settings.bb}, 시작 칩 ${this.settings.startChips}`);
     this.bump();
   }
   resetChips() {
     for (const p of this.players) p.stack = this.settings.startChips;
     this.bank = {};
+    // (AI 칩도 함께 초기화)
     this.addLog(`모든 칩을 ${this.settings.startChips}로 초기화`);
     this.bump();
   }
@@ -204,13 +210,51 @@ export class Table {
     return [...after, ...before].map(p => p.id);
   }
 
-  canStart() { return !this.inProgress() && this.eligibleForHand().length >= 2; }
+  canStart() {
+    const e = this.eligibleForHand();
+    return !this.inProgress() && e.length >= 2 && e.some(p => !p.bot);
+  }
+
+  // ---------- AI 자리 관리 (판과 판 사이에만) ----------
+  humans() { return this.players.filter(p => !p.bot); }
+  bots() { return this.players.filter(p => p.bot); }
+  syncBots() {
+    if (this.inProgress()) return;
+    const humansConnected = this.humans().filter(p => p.connected);
+    // 사람이 앉을 자리 우선: 자리 차지 중인 사람 + 대기 중인 사람
+    const humanNeed = this.humans().filter(p => p.seat != null || p.connected).length;
+    let want = this.settings.aiOn && humansConnected.length > 0 ? this.settings.aiCount : 0;
+    want = Math.max(0, Math.min(want, MAX_SEATS - humanNeed));
+    const bots = this.bots();
+    // 많으면 빼기 (나중에 들어온 AI부터)
+    for (const b of bots.slice(want).reverse()) this.removePlayer(b.id);
+    this.fillSeats();
+    // 모자라면 추가
+    const used = new Set(this.bots().map(b => b.bot.style));
+    let have = this.bots().length;
+    while (have < want) {
+      const taken = new Set(this.players.filter(p => p.seat != null).map(p => p.seat));
+      let seat = 0; while (seat < MAX_SEATS && taken.has(seat)) seat++;
+      if (seat >= MAX_SEATS) break;
+      const style = BOT_STYLES.find(s => !used.has(s.key)) || BOT_STYLES[have % BOT_STYLES.length];
+      used.add(style.key);
+      const id = 'b' + (++this.seq);
+      this.players.push({ id, name: style.name, tokenHash: 'bot:' + id, stack: this.settings.startChips, seat,
+        connected: true, waiting: false, leaving: false, discAt: null, bot: { style: style.key } });
+      this.addLog(`🤖 ${style.name}(${style.desc}) 착석`);
+      have++;
+    }
+    // 칩이 떨어진 AI는 자동 리바이 (AI 칩은 사람 칩과 별개)
+    for (const b of this.bots()) if (b.stack <= 0) { b.stack = this.settings.startChips; this.addLog(`🤖 ${b.name} 리바이`); }
+  }
 
   startHand(deck) {
     if (this.inProgress()) return false;
     // 끝난 판에서 나가기로 한 사람 정리
     for (const p of this.players.filter(x => x.leaving)) { p.leaving = false; this.removePlayer(p.id); }
     this.fillSeats();
+    this.syncBots();
+    if (!this.canStart()) { this.bump(); return false; }
     const elig = this.eligibleForHand();
     if (elig.length < 2) { this.hand = null; return false; }
     // 딜러 버튼 이동
@@ -437,11 +481,19 @@ export class Table {
     for (const id of h.inHand) { h.bet[id] = 0; }
   }
 
+  // AI가 볼 수 있는 정보만 (자기 카드 + 공개 보드 + 베팅 상황)
+  botContext(id) {
+    const h = this.hand, p = this.get(id);
+    if (!h || !p || !p.bot || h.toAct !== id) return null;
+    return { hole: h.hole[id].slice(), board: h.board.slice(), legal: this.legal(id), street: h.street,
+      opponents: h.inHand.filter(x => x !== id && !h.folded[x]).length, bb: this.settings.bb, stack: p.stack, style: p.bot.style };
+  }
+
   // ---------- 화면용 상태 ----------
   viewFor(viewerId) {
     const h = this.hand;
     const players = this.players.map(p => {
-      const o = { id: p.id, name: p.name, seat: p.seat, stack: p.stack, connected: p.connected, waiting: p.seat == null };
+      const o = { id: p.id, name: p.name, seat: p.seat, stack: p.stack, connected: p.connected, waiting: p.seat == null, bot: !!p.bot };
       if (h && h.inHand.includes(p.id)) {
         Object.assign(o, { inHand: true, bet: h.bet[p.id], committed: h.committed[p.id], folded: !!h.folded[p.id],
           allIn: !!h.allIn[p.id], last: h.lastAction[p.id] || '' });
@@ -462,7 +514,7 @@ export class Table {
     return {
       me: viewerId, ver: this.ver, settings: this.settings, players, hand, log: this.log.slice(-30),
       legal: this.legal(viewerId),
-      waitingPos: me && me.seat == null ? this.waitingList().indexOf(me) + 1 : 0,
+      waitingPos: me && me.seat == null ? this.waitingList().filter(p => !p.bot).indexOf(me) + 1 : 0,
       snapshot: this.snapshot(),
     };
   }
