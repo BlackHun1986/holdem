@@ -41,6 +41,8 @@ async function playUntil(humans, cond, label, timeout = 150000) {
   const handStart = {};
   while (Date.now() - t0 < timeout) {
     for (const h of humans) {
+      const rb = await h.page.$('[data-act="rebuy"]');
+      if (rb) { await rb.click().catch(() => {}); log(h.name, '리바이'); await h.page.waitForTimeout(500); for (const k in handStart) delete handStart[k]; }
       const v = await V(h);
       if (v.legal) { await h.page.click(v.legal.canCheck ? '[data-act="check"]' : '[data-act="call"]').catch(() => {}); await h.page.waitForTimeout(100); }
       // 남의 카드 비노출 (쇼다운 전)
@@ -50,7 +52,7 @@ async function playUntil(humans, cond, label, timeout = 150000) {
         const json = JSON.stringify({ ...v, snapshot: undefined, log: undefined });
         for (const [pid, cards] of Object.entries(tb.hole)) if (pid !== v.me) for (const c of cards) if (!v.hand.board.includes(c)) assert.ok(!json.includes(`"${c}"`), `${h.name} 화면에 ${pid} 카드 노출`);
       }
-      if (tb) { // 한 판 안에서는 칩 합계 일정
+      if (tb && tb.street !== 'done') { // 한 판 안에서는 칩 합계 일정 (리바이 제외)
         if (handStart[tb.no] == null) handStart[tb.no] = tb.total; else assert.equal(tb.total, handStart[tb.no], `판 #${tb.no} 칩 합계 변화`);
       }
       if (v.hand && v.hand.street === 'done' && !seen.has(v.hand.no)) {

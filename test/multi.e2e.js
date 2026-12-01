@@ -33,6 +33,7 @@ async function addPlayer(name) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'ko-KR' });
   const page = await ctx.newPage();
   page.on('pageerror', e => log(name, 'PAGE ERROR', e.message));
+  page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') log(name, 'console', m.text().slice(0, 200)); });
   page.on('dialog', d => d.accept());
   await page.goto(url);
   if (players.length === 0) await page.screenshot({ path: path.join(SHOTS, 'lobby_390x844.png') });
