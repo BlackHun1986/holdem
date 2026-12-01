@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0b3d2e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>친구 홀덤</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+<div id="app">
+  <section id="entry" class="screen">
+    <div class="entry-box">
+      <div class="logo"><span class="suit s">♠</span><span class="suit h">♥</span><span class="suit c">♣</span><span class="suit d">♦</span></div>
+      <h1>친구 홀덤</h1>
+      <p class="sub">지인끼리 즐기는 텍사스 홀덤<br>칩으로만 즐겨요 · 실제 돈은 쓰지 않아요</p>
+      <form id="entryForm" autocomplete="off">
+        <input id="nick" maxlength="12" placeholder="닉네임" enterkeyhint="go" required>
+        <button id="enterBtn" class="btn primary big" type="submit">입장</button>
+      </form>
+      <p id="entryMsg" class="msg"></p>
+    </div>
+  </section>
+
+  <section id="table" class="screen hidden">
+    <header class="topbar">
+      <div class="title"><span id="connDot" class="dot"></span><span id="topTitle">친구 홀덤</span></div>
+      <div class="tools">
+        <button class="icon-btn" id="btnInvite" aria-label="초대">초대</button>
+        <button class="icon-btn" id="btnLog" aria-label="기록">기록</button>
+        <button class="icon-btn hidden" id="btnSettings" aria-label="설정">설정</button>
+        <button class="icon-btn" id="btnLeave" aria-label="나가기">나가기</button>
+      </div>
+    </header>
+    <div id="felt-wrap">
+      <div id="felt">
+        <div id="center">
+          <div id="handInfo"></div>
+          <div id="board"></div>
+          <div id="pot"></div>
+          <div id="banner"></div>
+        </div>
+      </div>
+      <div id="seats"></div>
+      <div id="waitBox" class="hidden"></div>
+      <div id="status" class="hidden"></div>
+    </div>
+    <footer id="me">
+      <div id="meRow">
+        <div id="meInfo"></div>
+        <div id="myCards"></div>
+      </div>
+      <div id="actions"></div>
+    </footer>
+  </section>
+
+  <div id="sheet" class="sheet hidden"><div class="sheet-card"><div id="sheetBody"></div><button class="btn ghost" id="sheetClose">닫기</button></div></div>
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="vendor/peerjs.min.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script type="module" src="js/app.js?v=1"></script>
+</body>
+</html>
